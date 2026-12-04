@@ -1,0 +1,400 @@
+---
+import Layout from "../../layouts/Layout.astro";
+import { env } from "cloudflare:workers";
+
+interface WorkRow {
+  cid: string;
+  slug: string;
+  title: string;
+  description: string | null;
+  maker: string | null;
+  label: string | null;
+  release_date: string | null;
+  genres_json: string | null;
+  actresses_json: string | null;
+  product_url: string | null;
+  work_url: string | null;
+  package_image_url: string | null;
+}
+
+interface ImageRow {
+  kind: string;
+  size: string;
+  url: string | null;
+  url_template: string | null;
+  sample_count: number | null;
+  min_index: number | null;
+  image_mode: string | null;
+}
+
+interface VideoRow {
+  display_url: string;
+  site: string | null;
+  poster_sample_index: number | null;
+  poster_sample_size: string | null;
+}
+
+interface ReviewRow {
+  title: string | null;
+  body: string | null;
+  rating: number | null;
+  reviewer: string | null;
+  posted_at: string | null;
+  helpful_count: number | null;
+}
+
+interface SummaryData {
+  summary?: unknown;
+  points?: unknown;
+  recommended_for?: unknown;
+  caution?: unknown;
+}
+
+const { slug } = Astro.params;
+const db = env.DB;
+
+if (!db) {
+  return new Response("Database unavailable", { status: 500 });
+}
+
+const work = slug
+  ? await db
+      .prepare("SELECT * FROM works WHERE slug = ? AND publish_status = 'published'")
+      .bind(slug)
+      .first<WorkRow>()
+  : null;
+
+if (!work) {
+  Astro.response.status = 404;
+}
+
+const images = work
+  ? (await db
+      .prepare(
+        "SELECT kind, size, url, url_template, sample_count, min_index, image_mode FROM images WHERE cid = ?"
+      )
+      .bind(work.cid)
+      .all<ImageRow>()).results ?? []
+  : [];
+
+const reviews = work
+  ? (await db
+      .prepare(
+        `SELECT title, body, rating, reviewer, posted_at, helpful_count
+         FROM reviews_raw
+         WHERE cid = ?
+         ORDER BY COALESCE(helpful_count, 0) DESC, posted_at DESC
+         LIMIT 10`
+      )
+      .bind(work.cid)
+      .all<ReviewRow>()).results ?? []
+  : [];
+
+const videos = work
+  ? (await db
+      .prepare(
+        `SELECT display_url, site, poster_sample_index, poster_sample_size
+         FROM videos
+         WHERE cid = ? AND is_active = 1
+         ORDER BY sort_order`
+      )
+      .bind(work.cid)
+      .all<VideoRow>()).results ?? []
+  : [];
+
+const summaryRow = work
+  ? await db
+      .prepare(
+        "SELECT output_json FROM ai_generations WHERE cid = ? AND task = 'summary' AND status = 'ok'"
+      )
+      .bind(work.cid)
+      .first<{ output_json: string | null }>()
+  : null;
+
+let summary: SummaryData | null = null;
+if (summaryRow?.output_json) {
+  try {
+    const parsed = JSON.parse(summaryRow.output_json);
+    if (parsed && typeof parsed === "object") {
+      summary = parsed as SummaryData;
+    }
+  } catch {
+    summary = null;
+  }
+}
+
+function toStringArray(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.filter((item): item is string => typeof item === "string");
+  }
+  if (typeof value === "string" && value.trim()) {
+    return [value];
+  }
+  return [];
+}
+
+function parseJsonArray(value: string | null): string[] {
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value);
+    return toStringArray(parsed);
+  } catch {
+    return [];
+  }
+}
+
+function formatDate(value: string | null): string {
+  if (!value) return "不明";
+  const date = new Date(value);
+  if (Number.isNaN(date.valueOf())) return value;
+  return date.toLocaleDateString("ja-JP", {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+  });
+}
+
+const packageImages = images.filter((image) => image.kind === "package");
+const heroImage =
+  packageImages.find((image) => image.size === "large") ??
+  packageImages.find((image) => image.size === "list") ??
+  packageImages.find((image) => image.size === "small") ??
+  null;
+const heroUrl = heroImage?.url ?? work?.package_image_url ?? null;
+
+const sampleRows = images.filter(
+  (image) => image.kind === "sample" && (image.size === "s" || image.size === "l")
+);
+const explicitMode = sampleRows.some((image) => image.image_mode === "explicit");
+const sampleTemplates = new Map<string, string>();
+for (const row of sampleRows) {
+  if (row.url_template) {
+    sampleTemplates.set(row.size, row.url_template);
+  }
+}
+
+function resolveSampleUrl(size: string, index: number): string | null {
+  if (explicitMode) return null;
+  const order = size === "s" ? ["s", "l"] : ["l", "s"];
+  for (const key of order) {
+    const template = sampleTemplates.get(key);
+    if (template) {
+      return template.replaceAll("{n}", String(index));
+    }
+  }
+  return null;
+}
+
+const sampleCount = Math.max(
+  0,
+  Math.min(6, Number(sampleRows[0]?.sample_count ?? 0))
+);
+const samples: string[] = [];
+if (!explicitMode) {
+  for (let n = 1; n <= sampleCount; n += 1) {
+    const url = resolveSampleUrl("l", n);
+    if (url) samples.push(url);
+  }
+}
+
+const genres = parseJsonArray(work?.genres_json ?? null);
+const actresses = parseJsonArray(work?.actresses_json ?? null);
+const summaryPoints = toStringArray(summary?.points);
+const recommendedFor = toStringArray(summary?.recommended_for);
+const caution = toStringArray(summary?.caution);
+const summaryText = typeof summary?.summary === "string" ? summary.summary : "";
+const hasSummary = Boolean(summaryText || summaryPoints.length || recommendedFor.length || caution.length);
+const title = work?.title ?? "見つかりません";
+const description = work?.description ?? undefined;
+---
+
+<Layout title={title} description={description} ogImage={heroUrl ?? undefined} canonicalPath={work ? `/works/${work.slug}` : undefined}>
+  {!work ? (
+    <div class="max-w-3xl mx-auto px-6 py-24 text-center space-y-4">
+      <h1 class="text-3xl font-bold text-white">見つかりません</h1>
+      <p class="text-slate-400">お探しの作品は存在しないか、公開されていません。</p>
+      <a href="/" class="inline-block text-indigo-400 hover:underline">トップページへ戻る</a>
+    </div>
+  ) : (
+    <article class="max-w-3xl mx-auto px-6 py-12 space-y-16">
+      <div class="space-y-6">
+        <h1 class="text-3xl md:text-5xl font-extrabold tracking-tight text-white leading-tight">{work.title}</h1>
+        {heroUrl && (
+          <img
+            src={heroUrl}
+            alt={work.title}
+            class="w-full rounded-2xl border border-slate-800 bg-slate-900 object-cover"
+            loading="eager"
+            decoding="async"
+          />
+        )}
+        {work.description && (
+          <p class="text-slate-300 leading-relaxed">{work.description}</p>
+        )}
+      </div>
+
+      <section class="space-y-4">
+        <h2 class="text-2xl font-bold tracking-tight text-white flex items-center gap-3">
+          <span class="w-1.5 h-6 bg-indigo-500 rounded-full"></span>作品情報
+        </h2>
+        <ul class="bg-slate-900/40 border border-slate-800/60 rounded-2xl p-8 space-y-4 text-slate-300">
+          <li class="flex flex-col sm:flex-row sm:gap-4 gap-1 py-2 border-b border-slate-800/60">
+            <strong class="text-slate-400 font-mono text-sm sm:w-32 sm:shrink-0">メーカー</strong>
+            <span class="text-white font-medium">{work.maker ?? "不明"}</span>
+          </li>
+          <li class="flex flex-col sm:flex-row sm:gap-4 gap-1 py-2 border-b border-slate-800/60">
+            <strong class="text-slate-400 font-mono text-sm sm:w-32 sm:shrink-0">レーベル</strong>
+            <span class="text-white font-medium">{work.label ?? "不明"}</span>
+          </li>
+          <li class="flex flex-col sm:flex-row sm:gap-4 gap-1 py-2 border-b border-slate-800/60">
+            <strong class="text-slate-400 font-mono text-sm sm:w-32 sm:shrink-0">発売日</strong>
+            <span class="text-white font-medium">{formatDate(work.release_date)}</span>
+          </li>
+          {genres.length > 0 && (
+            <li class="flex flex-col sm:flex-row sm:gap-4 gap-1 py-2 border-b border-slate-800/60">
+              <strong class="text-slate-400 font-mono text-sm sm:w-32 sm:shrink-0">ジャンル</strong>
+              <span class="flex flex-wrap gap-2">
+                {genres.map((genre) => (
+                  <span class="text-indigo-300 bg-indigo-950/60 px-2.5 py-0.5 rounded border border-indigo-800/50 text-sm">{genre}</span>
+                ))}
+              </span>
+            </li>
+          )}
+          {actresses.length > 0 && (
+            <li class="flex flex-col sm:flex-row sm:gap-4 gap-1 py-2">
+              <strong class="text-slate-400 font-mono text-sm sm:w-32 sm:shrink-0">出演者</strong>
+              <span class="text-white font-medium">{actresses.join(" / ")}</span>
+            </li>
+          )}
+        </ul>
+      </section>
+
+      {hasSummary && (
+        <section class="space-y-4">
+          <h2 class="text-2xl font-bold tracking-tight text-white flex items-center gap-3">
+            <span class="w-1.5 h-6 bg-indigo-500 rounded-full"></span>AI要約
+          </h2>
+          <div class="bg-slate-900/40 border border-slate-800/60 rounded-2xl p-8 space-y-5 text-slate-300">
+            {summaryText && <p class="leading-relaxed">{summaryText}</p>}
+            {summaryPoints.length > 0 && (
+              <div class="space-y-2">
+                <h3 class="font-semibold text-white">ポイント</h3>
+                <ul class="list-disc list-inside space-y-1 leading-relaxed">
+                  {summaryPoints.map((point) => <li>{point}</li>)}
+                </ul>
+              </div>
+            )}
+            {recommendedFor.length > 0 && (
+              <div class="space-y-2">
+                <h3 class="font-semibold text-white">おすすめの人</h3>
+                <ul class="list-disc list-inside space-y-1 leading-relaxed">
+                  {recommendedFor.map((item) => <li>{item}</li>)}
+                </ul>
+              </div>
+            )}
+            {caution.length > 0 && (
+              <div class="space-y-2">
+                <h3 class="font-semibold text-white">注意点</h3>
+                <ul class="list-disc list-inside space-y-1 leading-relaxed">
+                  {caution.map((item) => <li>{item}</li>)}
+                </ul>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {samples.length > 0 && (
+        <section class="space-y-4">
+          <h2 class="text-2xl font-bold tracking-tight text-white flex items-center gap-3">
+            <span class="w-1.5 h-6 bg-indigo-500 rounded-full"></span>サンプル画像
+          </h2>
+          <div class="grid grid-cols-2 md:grid-cols-3 gap-4">
+            {samples.map((url) => (
+              <img
+                src={url}
+                alt={`${work.title} サンプル画像`}
+                class="w-full rounded-xl border border-slate-800 bg-slate-900 object-cover"
+                loading="lazy"
+                decoding="async"
+              />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {videos.length > 0 && (
+        <section class="space-y-4">
+          <h2 class="text-2xl font-bold tracking-tight text-white flex items-center gap-3">
+            <span class="w-1.5 h-6 bg-indigo-500 rounded-full"></span>動画ページ
+          </h2>
+          <div class="space-y-4">
+            {videos.map((video) => {
+              const poster = resolveSampleUrl(
+                video.poster_sample_size ?? "l",
+                video.poster_sample_index ?? 1
+              );
+              return (
+                <div class="flex flex-col sm:flex-row items-start gap-4 bg-slate-900/40 border border-slate-800/60 rounded-2xl p-6">
+                  {poster && (
+                    <img
+                      src={poster}
+                      alt={`${work.title} 動画ポスター`}
+                      class="w-full sm:w-40 rounded-xl border border-slate-800 bg-slate-900 object-cover"
+                      loading="lazy"
+                      decoding="async"
+                    />
+                  )}
+                  <div class="space-y-3">
+                    {video.site && <p class="font-mono text-xs text-slate-400 uppercase">{video.site}</p>}
+                    <a
+                      href={video.display_url}
+                      target="_blank"
+                      rel="sponsored nofollow noopener"
+                      class="inline-flex items-center justify-center px-6 py-3 font-mono text-sm font-medium text-slate-900 bg-indigo-400 hover:bg-indigo-300 rounded-xl transition-all"
+                    >動画ページ</a>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {work.product_url && (
+        <section class="space-y-4">
+          <a
+            href={work.product_url}
+            target="_blank"
+            rel="sponsored nofollow noopener"
+            class="inline-flex items-center justify-center px-6 py-3 font-mono text-sm font-medium text-white bg-slate-800 hover:bg-slate-700 rounded-xl border border-slate-700 transition-all"
+          >商品ページを開く</a>
+        </section>
+      )}
+
+      {reviews.length > 0 && (
+        <section class="space-y-4">
+          <h2 class="text-2xl font-bold tracking-tight text-white flex items-center gap-3">
+            <span class="w-1.5 h-6 bg-indigo-500 rounded-full"></span>レビュー
+          </h2>
+          <div class="space-y-4">
+            {reviews.map((review) => (
+              <blockquote class="bg-slate-900/40 border border-slate-800/60 rounded-2xl p-6 space-y-3">
+                {review.title && <p class="font-semibold text-white">{review.title}</p>}
+                {review.body && <p class="text-slate-300 leading-relaxed whitespace-pre-line">{review.body}</p>}
+                <footer class="font-mono text-xs text-slate-500 space-y-1">
+                  <p>出典: FANZA / レビュアー: {review.reviewer ?? "匿名"}</p>
+                  <p>
+                    {review.rating !== null ? `評価: ${review.rating}` : "評価: 不明"}
+                    {review.posted_at ? ` / ${formatDate(review.posted_at)}` : ""}
+                    {review.helpful_count !== null ? ` / 参考になった: ${review.helpful_count}` : ""}
+                  </p>
+                </footer>
+              </blockquote>
+            ))}
+          </div>
+        </section>
+      )}
+    </article>
+  )}
+</Layout>

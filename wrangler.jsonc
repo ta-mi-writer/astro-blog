@@ -1,7 +1,15 @@
 {
+  "main": "@astrojs/cloudflare/entrypoints/server",
   "name": "astro-blog",
   "compatibility_date": "2026-08-17",
   "assets": {
     "directory": "./dist",
   },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "merci-enlog-db",
+      "database_id": "6468eb56-e558-43a5-8aeb-cbc66105a04f"
+    }
+  ],
 }

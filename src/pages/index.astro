@@ -1,110 +1,141 @@
 ---
-import { getCollection } from 'astro:content';
-import '../styles/global.css';
+import Layout from "../layouts/Layout.astro";
+import { env } from "cloudflare:workers";
 
-const posts = await getCollection('posts');
-const sortedPosts = posts.sort(
-  (a, b) => b.data.pubDate.valueOf() - a.data.pubDate.valueOf()
-);
+interface WorkRow {
+  cid: string;
+  slug: string;
+  title: string;
+  maker: string | null;
+  release_date: string | null;
+  package_image_url: string | null;
+}
 
-const currentYear = new Date().getFullYear();
+const PAGE_SIZE = 12;
+
+const db = env.DB;
+if (!db) {
+  return new Response("Database unavailable", { status: 500 });
+}
+
+const rawPage = Number.parseInt(Astro.url.searchParams.get("page") ?? "1", 10);
+const requestedPage = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+
+const countRow = await db
+  .prepare("SELECT COUNT(*) AS n FROM works WHERE publish_status = 'published'")
+  .first<{ n: number }>();
+const total = Number(countRow?.n ?? 0);
+const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+const page = Math.min(requestedPage, totalPages);
+const offset = (page - 1) * PAGE_SIZE;
+
+const { results } = await db
+  .prepare(
+    `SELECT cid, slug, title, maker, release_date, package_image_url
+     FROM works
+     WHERE publish_status = 'published'
+     ORDER BY (release_date IS NULL), release_date DESC, cid DESC
+     LIMIT ? OFFSET ?`
+  )
+  .bind(PAGE_SIZE, offset)
+  .all<WorkRow>();
+
+const works = results ?? [];
+
+function formatDate(value: string | null): string {
+  if (!value) return "発売日不明";
+  const date = new Date(value);
+  if (Number.isNaN(date.valueOf())) return value;
+  return date.toLocaleDateString("ja-JP", {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+  });
+}
+
+const pageHref = (target: number) => (target === 1 ? "/" : `/?page=${target}`);
+const description =
+  "熟女・人妻専門の動画作品を、AI要約・レビュー・サンプル画像とともに紹介します。";
 ---
 
-<!doctype html>
-<html lang="ja">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>メルシー艶ログ</title>
-    <meta name="generator" content={Astro.generator} />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="icon" href="/favicon.ico" />
-  </head>
-  <body class="bg-slate-950 text-slate-100 font-sans antialiased min-h-screen flex flex-col justify-between selection:bg-indigo-500 selection:text-white">
-    <header class="border-b border-slate-800/80 bg-slate-950/80 backdrop-blur-md">
-      <div class="max-w-4xl mx-auto px-6 py-2 flex items-center justify-center md:justify-start">
-        <a href="/" aria-label="メルシー艶ログ トップページへ" class="transition-opacity hover:opacity-80">
-          <img src="/logo-text.svg" alt="メルシー艶ログ" class="h-12 w-auto block md:hidden" />
-          <img src="/logo.svg" alt="メルシー艶ログ" class="h-16 w-auto hidden md:block" />
-        </a>
-      </div>
-    </header>
+<Layout title="メルシー艶ログ" description={description}>
+  <div class="max-w-4xl mx-auto px-6 py-12 md:py-20 space-y-12">
+    <div class="space-y-3">
+      <h1 class="text-[clamp(1.75rem,5vw,3rem)] font-extrabold tracking-tight text-white leading-tight">
+        大人の色気に、溺れる。
+      </h1>
+      <p class="text-[clamp(0.875rem,2.2vw,1.25rem)] text-slate-300 font-medium">
+        <span class="text-indigo-400 font-semibold">熟女・人妻</span>専門の極上エロス動画を紹介
+      </p>
+    </div>
 
-    <main class="flex-1">
-      <div class="max-w-4xl mx-auto px-6 py-12 md:py-20 space-y-12">
-        <div class="space-y-3">
-          <h1 class="text-[clamp(1.75rem,5vw,3rem)] font-extrabold tracking-tight text-white leading-tight whitespace-nowrap">
-            大人の色気に、溺れる。
-          </h1>
-          <p class="text-[clamp(0.875rem,2.2vw,1.25rem)] text-slate-300 font-medium whitespace-nowrap">
-            <span class="text-indigo-400 font-semibold">熟女・人妻</span>専門の極上エロス動画を紹介
-          </p>
+    <section class="space-y-8">
+      <div class="flex items-center justify-between gap-4">
+        <h2 class="text-2xl font-bold tracking-tight text-white flex items-center gap-3">
+          <span class="w-1.5 h-6 bg-indigo-500 rounded-full"></span>作品一覧
+        </h2>
+        <span class="font-mono text-xs text-slate-500">{total} 件</span>
+      </div>
+
+      {works.length === 0 ? (
+        <p class="text-slate-400">作品はまだありません。</p>
+      ) : (
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          {works.map((work) => (
+            <a
+              href={`/works/${work.slug}`}
+              class="group block bg-slate-900/40 border border-slate-800/60 rounded-2xl overflow-hidden hover:border-indigo-500/50 shadow-xl transition-all duration-300 hover:shadow-indigo-500/10 hover:-translate-y-1"
+            >
+              <div class="aspect-video overflow-hidden relative bg-slate-800">
+                {work.package_image_url ? (
+                  <img
+                    src={work.package_image_url}
+                    alt={work.title}
+                    class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                    loading="lazy"
+                    decoding="async"
+                  />
+                ) : (
+                  <div class="w-full h-full bg-slate-800 flex items-center justify-center text-slate-600 text-sm font-mono">
+                    No Image
+                  </div>
+                )}
+              </div>
+              <div class="p-6 space-y-3">
+                <div class="flex items-center gap-2 font-mono text-xs text-indigo-400 tracking-wider uppercase">
+                  <time datetime={work.release_date ?? undefined}>{formatDate(work.release_date)}</time>
+                </div>
+                <h3 class="text-xl font-bold text-white leading-snug group-hover:text-indigo-300 transition-colors">
+                  {work.title}
+                </h3>
+                <p class="text-sm text-slate-400 leading-relaxed">{work.maker ?? "メーカー不明"}</p>
+              </div>
+            </a>
+          ))}
         </div>
+      )}
 
-        <section class="space-y-8">
-          <h2 class="text-2xl font-bold tracking-tight text-white flex items-center gap-3">
-            <span class="w-1.5 h-6 bg-indigo-500 rounded-full"></span>最新投稿
-          </h2>
-
-          {sortedPosts.length === 0 ? (
-            <p class="text-slate-400">投稿はまだありません。</p>
+      {totalPages > 1 && (
+        <nav class="flex items-center justify-center gap-2 font-mono text-sm" aria-label="ページネーション">
+          {page > 1 ? (
+            <a href={pageHref(page - 1)} class="px-3 py-2 rounded-lg border border-slate-800 text-slate-300 hover:border-indigo-500/50 hover:text-indigo-300">前へ</a>
           ) : (
-            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {sortedPosts.map((post) => {
-                const formattedDate = new Date(post.data.pubDate).toLocaleDateString('ja-JP', {
-                  year: 'numeric',
-                  month: 'long',
-                  day: 'numeric',
-                });
-                const rawBody = post.body || '';
-                const cleanBody = rawBody.replace(/<[^>]*>?/gm, '').replace(/^#+\s+/gm, '').replace(/^[-\*]\s+/gm, '').replace(/\*\*/g, '').trim();
-                const summaryText = cleanBody ? cleanBody.slice(0, 120) + '…' : '詳細を読む';
-                return (
-                  <a
-                    href={`/posts/${post.id}/`}
-                    class="group block bg-slate-900/40 border border-slate-800/60 rounded-2xl overflow-hidden hover:border-indigo-500/50 shadow-xl transition-all duration-300 hover:shadow-indigo-500/10 hover:-translate-y-1"
-                  >
-                    <div class="aspect-video overflow-hidden relative">
-                      {post.data.thumbnailUrl ? (
-                        <img
-                          src={post.data.thumbnailUrl}
-                          alt={post.data.title}
-                          class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                          loading="lazy"
-                        />
-                      ) : (
-                        <div class="w-full h-full bg-slate-800 flex items-center justify-center text-slate-600 text-sm font-mono">No Image</div>
-                      )}
-                    </div>
-                    <div class="p-6 space-y-3">
-                      <div class="flex items-center gap-2 font-mono text-xs text-indigo-400 tracking-wider uppercase">
-                        <span class="w-2 h-2 rounded-full bg-indigo-400 animate-pulse shadow-[0_0_10px_rgba(129,140,248,0.5)]" aria-hidden="true"></span>
-                        <time datetime={post.data.pubDate.toISOString()}>{formattedDate}</time>
-                      </div>
-                      <h3 class="text-xl font-bold text-white leading-snug group-hover:text-indigo-300 transition-colors">{post.data.title}</h3>
-                      <p class="text-sm text-slate-400 leading-relaxed line-clamp-3">
-                        {summaryText}
-                      </p>
-                    </div>
-                  </a>
-                );
-              })}
-            </div>
+            <span class="px-3 py-2 text-slate-600">前へ</span>
           )}
-        </section>
-      </div>
-    </main>
-
-    <footer class="border-t border-slate-800/80 bg-slate-950 py-12 px-6 mt-20">
-      <div class="max-w-4xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-6 text-sm text-slate-400">
-        <nav>
-          <ul class="flex items-center gap-6 font-mono text-xs">
-            <li><a href="/" class="hover:text-indigo-400 transition-colors">トップページに戻る</a></li>
-            <li><a href="/privacy" class="hover:text-indigo-400 transition-colors">プライバシーポリシー</a></li>
-          </ul>
+          {Array.from({ length: totalPages }, (_, i) => i + 1).map((n) => (
+            n === page ? (
+              <span class="px-3 py-2 rounded-lg bg-indigo-500 text-slate-900 font-semibold" aria-current="page">{n}</span>
+            ) : (
+              <a href={pageHref(n)} class="px-3 py-2 rounded-lg border border-slate-800 text-slate-300 hover:border-indigo-500/50 hover:text-indigo-300">{n}</a>
+            )
+          ))}
+          {page < totalPages ? (
+            <a href={pageHref(page + 1)} class="px-3 py-2 rounded-lg border border-slate-800 text-slate-300 hover:border-indigo-500/50 hover:text-indigo-300">次へ</a>
+          ) : (
+            <span class="px-3 py-2 text-slate-600">次へ</span>
+          )}
         </nav>
-        <small class="font-mono text-xs">&copy; {currentYear} メルシー艶ログ All Rights Reserved.</small>
-      </div>
-    </footer>
-  </body>
-</html>
+      )}
+    </section>
+  </div>
+</Layout>
