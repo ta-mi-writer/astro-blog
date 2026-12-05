@@ -64,13 +64,14 @@ const work = slug
         `SELECT cid, slug, title, description, synopsis, maker, label, release_date,
                 genres_json, actresses_json, product_url, work_url, package_image_url
          FROM works
-         WHERE slug = ? AND publish_status = 'published'`
+         WHERE slug = ? AND publish_status = 'published'
+           AND title IS NOT NULL AND title != ''`
       )
       .bind(slug)
       .first<WorkRow>()
   : null;
 
-if (!work) {
+if (!work || !work.title) {
   Astro.response.status = 404;
 }
 
