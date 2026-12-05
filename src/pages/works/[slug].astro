@@ -7,6 +7,7 @@ interface WorkRow {
   slug: string;
   title: string;
   description: string | null;
+  synopsis: string | null;
   maker: string | null;
   label: string | null;
   release_date: string | null;
@@ -59,7 +60,12 @@ if (!db) {
 
 const work = slug
   ? await db
-      .prepare("SELECT * FROM works WHERE slug = ? AND publish_status = 'published'")
+      .prepare(
+        `SELECT cid, slug, title, description, synopsis, maker, label, release_date,
+                genres_json, actresses_json, product_url, work_url, package_image_url
+         FROM works
+         WHERE slug = ? AND publish_status = 'published'`
+      )
       .bind(slug)
       .first<WorkRow>()
   : null;
@@ -268,6 +274,15 @@ const description = work?.description ?? undefined;
           )}
         </ul>
       </section>
+
+      {work.synopsis && (
+        <section class="space-y-4">
+          <h2 class="text-2xl font-bold tracking-tight text-white flex items-center gap-3">
+            <span class="w-1.5 h-6 bg-indigo-500 rounded-full"></span>作品紹介
+          </h2>
+          <p class="whitespace-pre-line leading-relaxed text-slate-300">{work.synopsis}</p>
+        </section>
+      )}
 
       {hasSummary && (
         <section class="space-y-4">
